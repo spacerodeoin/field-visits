@@ -6,8 +6,11 @@ Log a visit, see today's visits, and trust that nothing is lost when the network
 **Demo:** [docs/demo.mp4](docs/demo.mp4) (about 60 seconds: go offline, log two visits with a photo, kill the app, reopen, regain signal, watch both sync).
 
 <p align="center">
-  <img src="docs/screenshot-today.png" alt="Today's visits screen showing two synced visits, one with a shop-front photo" width="300">
+  <img src="docs/screenshot-offline.png" alt="No signal: both visits are saved locally and show 'Sync failed · will retry'" width="300">
+  &nbsp;&nbsp;
+  <img src="docs/screenshot-today.png" alt="Signal back: both visits show Synced" width="300">
 </p>
+<p align="center"><sub>Left: no signal, visits are safe on the phone and retrying. Right: signal is back, everything synced.</sub></p>
 
 ## What it does
 
