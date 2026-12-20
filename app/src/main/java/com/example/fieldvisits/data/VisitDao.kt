@@ -15,9 +15,12 @@ interface VisitDao {
     @Query("SELECT * FROM visits WHERE createdAt >= :since ORDER BY createdAt DESC")
     fun observeSince(since: Long): Flow<List<Visit>>
 
-    /** Everything the server has not acknowledged yet, oldest first. */
-    @Query("SELECT * FROM visits WHERE syncState != 'SYNCED' ORDER BY createdAt ASC")
+    /** Everything still worth sending (not synced, not permanently rejected), oldest first. */
+    @Query("SELECT * FROM visits WHERE syncState IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
     suspend fun unsynced(): List<Visit>
+
+    @Query("UPDATE visits SET syncState = 'REJECTED', attempts = attempts + 1, lastError = :reason WHERE id = :id")
+    suspend fun markRejected(id: String, reason: String)
 
     @Query("UPDATE visits SET syncState = 'SYNCED', syncedAt = :at, lastError = NULL WHERE id = :id")
     suspend fun markSynced(id: String, at: Long)

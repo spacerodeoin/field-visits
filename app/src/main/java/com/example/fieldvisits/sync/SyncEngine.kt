@@ -5,7 +5,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-data class SyncReport(val synced: Int, val failed: Int) {
+/** [failed] are transient failures worth retrying; [rejected] are permanent and are not. */
+data class SyncReport(val synced: Int, val failed: Int, val rejected: Int = 0) {
+    /** True when another run could still make progress, i.e. the scheduler should retry. */
     val hasFailures: Boolean get() = failed > 0
 }
 
@@ -27,6 +29,7 @@ class SyncEngine(
     suspend fun syncPending(): SyncReport = lock.withLock {
         var synced = 0
         var failed = 0
+        var rejected = 0
         for (visit in dao.unsynced()) {
             try {
                 api.submit(visit)
@@ -34,11 +37,14 @@ class SyncEngine(
                 synced++
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: PermanentSyncException) {
+                dao.markRejected(visit.id, e.message ?: "Rejected by server")
+                rejected++
             } catch (e: Exception) {
                 dao.markFailed(visit.id, e.message ?: e::class.java.simpleName)
                 failed++
             }
         }
-        SyncReport(synced, failed)
+        SyncReport(synced, failed, rejected)
     }
 }

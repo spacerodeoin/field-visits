@@ -11,7 +11,12 @@ enum class Outcome(val label: String) {
     SHOP_CLOSED("Shop closed"),
 }
 
-enum class SyncState { PENDING, FAILED, SYNCED }
+/**
+ * PENDING: never attempted. FAILED: last attempt hit a transient error, will be retried.
+ * SYNCED: server accepted it. REJECTED: server permanently refused it; never retried.
+ * (Stored as text, so adding REJECTED needed no schema migration.)
+ */
+enum class SyncState { PENDING, FAILED, SYNCED, REJECTED }
 
 /**
  * One logged shop visit.

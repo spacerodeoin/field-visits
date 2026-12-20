@@ -14,6 +14,13 @@ interface VisitApi {
     suspend fun submit(visit: Visit)
 }
 
+/**
+ * The server understood the visit and refused it (HTTP 4xx other than 408/429): retrying the same
+ * payload can never succeed. Anything else thrown from [VisitApi.submit] (IOException, timeouts,
+ * 5xx, 408, 429) is treated as transient and retried.
+ */
+class PermanentSyncException(message: String) : Exception(message)
+
 /** Lets the demo UI flip the fake endpoint between "has signal" and "no signal". */
 class FakeConnectivity(initiallyOnline: Boolean = true) {
     val online = MutableStateFlow(initiallyOnline)
@@ -31,6 +38,14 @@ class FakeVisitApi(
     override suspend fun submit(visit: Visit) {
         delay(latencyMs)
         if (!connectivity.online.value) throw IOException("No signal")
+        // Stand-in for server-side validation (a real server would answer 422).
+        if (visit.shopName.length > MAX_SHOP_NAME) {
+            throw PermanentSyncException("Shop name longer than $MAX_SHOP_NAME characters")
+        }
         received.putIfAbsent(visit.id, visit)
+    }
+
+    companion object {
+        const val MAX_SHOP_NAME = 60
     }
 }

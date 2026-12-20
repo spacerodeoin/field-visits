@@ -128,6 +128,69 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `permanent rejection is recorded and not reported as retryable`() = runTest {
+        api.permanentIds += "a"
+        dao.insert(visit("a"))
+
+        val report = engine.syncPending()
+
+        assertEquals(SyncReport(synced = 0, failed = 0, rejected = 1), report)
+        assertTrue("worker must not be asked to retry", !report.hasFailures)
+        val a = dao.get("a")
+        assertEquals(SyncState.REJECTED, a.syncState)
+        assertEquals(1, a.attempts)
+        assertEquals("bad payload", a.lastError)
+    }
+
+    @Test
+    fun `rejected visits are never sent again`() = runTest {
+        api.permanentIds += "a"
+        dao.insert(visit("a"))
+        engine.syncPending()
+        api.permanentIds.clear() // even if the server would now accept it, we don't resend
+
+        val report = engine.syncPending()
+
+        assertEquals(SyncReport(0, 0, 0), report)
+        assertEquals(SyncState.REJECTED, dao.get("a").syncState)
+        assertEquals(1, dao.get("a").attempts)
+    }
+
+    @Test
+    fun `a rejected visit does not block transient retries or successes`() = runTest {
+        api.permanentIds += "b"
+        api.failIds += "c"
+        listOf("a", "b", "c").forEach { dao.insert(visit(it, createdAt = it.single().code.toLong())) }
+
+        val report = engine.syncPending()
+
+        assertEquals(SyncReport(synced = 1, failed = 1, rejected = 1), report)
+        assertTrue(report.hasFailures) // c is transient, so the scheduler should still retry
+        assertEquals(SyncState.SYNCED, dao.get("a").syncState)
+        assertEquals(SyncState.REJECTED, dao.get("b").syncState)
+        assertEquals(SyncState.FAILED, dao.get("c").syncState)
+
+        api.failIds.clear()
+        assertEquals(SyncReport(synced = 1, failed = 0, rejected = 0), engine.syncPending())
+        assertEquals(SyncState.REJECTED, dao.get("b").syncState)
+    }
+
+    @Test
+    fun `fake server rejects an oversized shop name permanently but only when online`() = runTest {
+        val server = FakeVisitApi(connectivity, latencyMs = 0)
+        val tooLong = visit("a").copy(shopName = "x".repeat(FakeVisitApi.MAX_SHOP_NAME + 1))
+
+        connectivity.online.value = false
+        val offline = runCatching { server.submit(tooLong) }.exceptionOrNull()
+        assertTrue(offline is IOException)
+
+        connectivity.online.value = true
+        val online = runCatching { server.submit(tooLong) }.exceptionOrNull()
+        assertTrue(online is PermanentSyncException)
+        assertEquals(0, server.receivedCount)
+    }
+
+    @Test
     fun `fake server dedupes by id`() = runTest {
         val server = FakeVisitApi(connectivity, latencyMs = 0)
         server.submit(visit("a"))
@@ -149,9 +212,11 @@ class SyncEngineTest {
 private class RecordingApi(private val delegate: VisitApi) : VisitApi {
     val submitted = mutableListOf<String>()
     val failIds = mutableSetOf<String>()
+    val permanentIds = mutableSetOf<String>()
 
     override suspend fun submit(visit: Visit) {
         if (visit.id in failIds) throw IOException("boom")
+        if (visit.id in permanentIds) throw PermanentSyncException("bad payload")
         delegate.submit(visit)
         submitted += visit.id
     }
@@ -170,7 +235,14 @@ private class InMemoryDao : VisitDao {
         rows.map { it.values.filter { v -> v.createdAt >= since }.sortedByDescending { v -> v.createdAt } }
 
     override suspend fun unsynced(): List<Visit> =
-        rows.value.values.filter { it.syncState != SyncState.SYNCED }.sortedBy { it.createdAt }
+        rows.value.values
+            .filter { it.syncState == SyncState.PENDING || it.syncState == SyncState.FAILED }
+            .sortedBy { it.createdAt }
+
+    override suspend fun markRejected(id: String, reason: String) {
+        val v = get(id)
+        rows.value = rows.value + (id to v.copy(syncState = SyncState.REJECTED, attempts = v.attempts + 1, lastError = reason))
+    }
 
     override suspend fun markSynced(id: String, at: Long) {
         rows.value = rows.value + (id to get(id).copy(syncState = SyncState.SYNCED, syncedAt = at, lastError = null))

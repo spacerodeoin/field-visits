@@ -75,8 +75,9 @@ fun TodayScreen(viewModel: TodayViewModel, onLogVisit: () -> Unit) {
                     Text("No visits logged today", style = MaterialTheme.typography.bodyLarge)
                 }
                 else -> {
-                    val waiting = list.count { it.syncState != SyncState.SYNCED }
-                    SummaryRow(total = list.size, waiting = waiting, onSyncNow = viewModel::syncNow)
+                    val waiting = list.count { it.syncState == SyncState.PENDING || it.syncState == SyncState.FAILED }
+                    val rejected = list.count { it.syncState == SyncState.REJECTED }
+                    SummaryRow(total = list.size, waiting = waiting, rejected = rejected, onSyncNow = viewModel::syncNow)
                     LazyColumn(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -104,13 +105,18 @@ private fun SignalToggle(hasSignal: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun SummaryRow(total: Int, waiting: Int, onSyncNow: () -> Unit) {
+private fun SummaryRow(total: Int, waiting: Int, rejected: Int, onSyncNow: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val noun = if (total == 1) "visit" else "visits"
-        val text = if (waiting == 0) "$total $noun · all synced" else "$total $noun · $waiting waiting to sync"
+        val status = buildList {
+            if (waiting > 0) add("$waiting waiting to sync")
+            if (rejected > 0) add("$rejected rejected")
+            if (isEmpty()) add("all synced")
+        }.joinToString(" · ")
+        val text = "$total $noun · $status"
         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         TextButton(onClick = onSyncNow, enabled = waiting > 0) { Text("Sync now") }
     }
@@ -156,6 +162,11 @@ private fun SyncBadge(visit: Visit) {
     val (label, container, content) = when (visit.syncState) {
         SyncState.SYNCED -> Triple("Synced", Color(0xFFC8E6C9), Color(0xFF1B5E20))
         SyncState.PENDING -> Triple("Waiting to sync", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+        SyncState.REJECTED -> Triple(
+            "Rejected: ${visit.lastError ?: "refused by server"}",
+            MaterialTheme.colorScheme.error,
+            MaterialTheme.colorScheme.onError,
+        )
         SyncState.FAILED -> Triple(
             "Sync failed (try ${visit.attempts}) · will retry",
             MaterialTheme.colorScheme.errorContainer,
