@@ -5,6 +5,10 @@ Log a visit, see today's visits, and trust that nothing is lost when the network
 
 **Demo:** [docs/demo.mp4](docs/demo.mp4) (about 60 seconds: go offline, log two visits with a photo, kill the app, reopen, regain signal, watch both sync).
 
+<p align="center">
+  <img src="docs/screenshot-today.png" alt="Today's visits screen showing two synced visits, one with a shop-front photo" width="300">
+</p>
+
 ## What it does
 
 - **Today's visits**: list of today's visits, each with a badge: `Waiting to sync`, `Sync failed (try N) · will retry`, or `Synced`. A summary line shows how many are still waiting, plus a `Sync now` button.
