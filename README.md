@@ -1,0 +1,82 @@
+# Field Visits
+
+Offline-first Android app for a field agent who visits small shops all day, often with no signal.
+Log a visit, see today's visits, and trust that nothing is lost when the network drops.
+
+**Demo:** [docs/demo.mp4](docs/demo.mp4) (about 60 seconds: go offline, log two visits with a photo, kill the app, reopen, regain signal, watch both sync).
+
+## What it does
+
+- **Today's visits**: list of today's visits, each with a badge: `Waiting to sync`, `Sync failed (try N) · will retry`, or `Synced`. A summary line shows how many are still waiting, plus a `Sync now` button.
+- **Log a visit**: shop name, outcome (Sale / Follow-up / Not interested / Shop closed), optional note, optional shop-front photo.
+- **Saved on the phone**: every visit is written to a Room (SQLite) database *before* anything touches the network, so it survives app restarts, process death and reboots.
+- **Syncs to a fake endpoint** and retries on failure until the server accepts it.
+
+A "Simulate no signal" switch on the Today screen makes the fake server unreachable so you can see the offline behaviour without leaving your desk. The switch is remembered across restarts.
+
+## How sync works
+
+```
+Log visit ──► Room (state = PENDING) ──► WorkManager "visit-sync"
+                                              │  needs network, exponential backoff
+                                              ▼
+                                         SyncEngine.syncPending()
+                                              │  for each un-synced visit, oldest first
+                                              ▼
+                                  VisitApi.submit(visit)   (FakeVisitApi)
+                                   ├─ ok    → SYNCED  (+ syncedAt)
+                                   └─ throws → FAILED (+ attempts++, lastError) → worker returns retry()
+```
+
+Decisions worth knowing about:
+
+- **Local DB is the source of truth.** The UI only reads from Room; sync state is just a column. Nothing is "in memory only".
+- **Idempotent by client-generated id.** Each visit gets a UUID on the phone and that id is the idempotency key. If the server stored a visit but the response was lost, the retry sends the same id and the server dedupes (the fake server does this, and a test proves it). So retries can never create duplicates.
+- **WorkManager owns *when* to retry**: only with a connection, exponential backoff (10 s base), survives process death and reboot. `SyncEngine` owns *what* to send and has no scheduling logic, which keeps it trivially testable.
+- **One failure doesn't block the others.** A bad visit is marked `FAILED` and the engine moves on.
+- **No double sends.** `SyncEngine` serializes runs with a mutex, so a `Sync now` tap overlapping a background run can't submit the same visit twice.
+- **Saving a visit or tapping `Sync now` replaces any queued sync** so it tries immediately and resets the backoff. The app also requests a sync on every launch to flush anything left over from last time.
+
+## Project layout
+
+```
+app/src/main/java/com/example/fieldvisits/
+  data/   Visit entity, VisitDao (Room), VisitRepository
+  sync/   VisitApi + FakeVisitApi, SyncEngine, SyncScheduler (WorkManager)
+  ui/     Compose screens (Today, Log visit), view models, navigation
+app/src/test/.../sync/SyncEngineTest.kt   sync + retry unit tests
+```
+
+Stack: Kotlin, Jetpack Compose (Material 3), Room, WorkManager, Coil. Hand-rolled DI (`AppContainer`) because the app is too small to justify a framework. minSdk 26.
+
+## Run it
+
+Requires JDK 17 and the Android SDK (compileSdk 35).
+
+```bash
+./gradlew :app:installDebug      # with an emulator or device connected
+./gradlew :app:testDebugUnitTest # sync + retry tests (plain JVM, no emulator, ~seconds)
+```
+
+Or open the project in Android Studio.
+
+## Tests
+
+`SyncEngineTest` covers the sync and retry logic against an in-memory DAO and the fake API:
+
+- success marks a visit synced with a timestamp
+- an offline failure keeps the visit, stores the error and increments the attempt count
+- a failed visit is retried and succeeds once signal returns
+- one failing visit doesn't block the rest
+- already-synced visits are never re-sent
+- a lost response followed by a retry leaves exactly one copy on the server
+- overlapping sync requests don't double-send
+- the fake server dedupes by id
+
+## Trade-offs and what I'd do next
+
+- **The "server" is a stub.** `FakeVisitApi` lives in-process (and forgets its received visits when the process dies). Swap in a real `VisitApi` (Retrofit/Ktor) to go live; nothing else changes. The interface contract is "idempotent on `Visit.id`, throw on any failure".
+- **Every failure is retried forever.** That's right for "no signal", but a visit the server permanently rejects (a 4xx) would retry indefinitely. A real API should distinguish retryable from permanent errors and surface the latter to the agent.
+- **Photos are stored locally but not uploaded**; the sync payload carries the visit fields only. A real version would upload the image (with the visit id as the key) before or alongside the record.
+- **"Today" is fixed when the screen is first shown**, so a screen left open across midnight won't roll over until it's re-opened.
+- No edit/delete of visits, no login, no pagination, since none were asked for.
